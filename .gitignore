@@ -1,0 +1,10 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!terraform.tfvars.example
+*.zip
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+.DS_Store
