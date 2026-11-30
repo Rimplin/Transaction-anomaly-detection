@@ -11,6 +11,12 @@ echo "======================================"
 echo "       Starting Deployment"
 echo "======================================"
 
+# Prepare the pinned model and offline wheels on the deployment machine.
+echo ""
+echo "Preparing local EC2 worker assets..."
+PYTHON="${PYTHON:-python3}"
+"$PYTHON" "$ROOT_DIR/scripts/prepare_worker_assets.py"
+
 # 1. Apply OpenTofu configuration
 echo ""
 echo "[1/5] Applying OpenTofu configuration..."
@@ -67,8 +73,8 @@ echo "[3/5] Configuring and building React frontend..."
 # regenerated on every deployment from the current OpenTofu output.
 printf 'VITE_API_BASE_URL=%s\n' "$API_URL" > "$FRONTEND_DIR/.env"
 echo "Updated $FRONTEND_DIR/.env"
-
 cd "$FRONTEND_DIR"
+npm ci
 npm run build
 
 # 4. Upload frontend to S3

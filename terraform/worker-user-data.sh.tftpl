@@ -5,27 +5,21 @@ systemctl enable --now amazon-ssm-agent
 
 dnf install -y python3.12 python3.12-pip
 mkdir -p /opt/anomaly-worker
+aws s3 cp "s3://${bucket}/bootstrap/worker.py" /opt/anomaly-worker/worker.py --region "${region}"
+aws s3 cp "s3://${bucket}/bootstrap/worker-requirements.txt" /opt/anomaly-worker/requirements.txt --region "${region}"
+aws s3 cp "s3://${bucket}/bootstrap/model.zip" /opt/anomaly-worker/model.zip --region "${region}"
+aws s3 cp "s3://${bucket}/bootstrap/wheelhouse.zip" /opt/anomaly-worker/wheelhouse.zip --region "${region}"
+python3.12 -m zipfile -e /opt/anomaly-worker/wheelhouse.zip /opt/anomaly-worker/wheelhouse
+
 python3.12 -m venv /opt/anomaly-worker/venv
-/opt/anomaly-worker/venv/bin/python -m pip install --upgrade pip
 /opt/anomaly-worker/venv/bin/python -m pip install \
-  "numpy==2.5.3" \
-  "pandas==3.0.6" \
-  "scikit-learn==1.9.1" \
-  "joblib==1.6.0" \
-  "huggingface_hub>=0.30,<1" \
-  "boto3>=1.35,<2"
+  --no-index \
+  --find-links=/opt/anomaly-worker/wheelhouse \
+  -r /opt/anomaly-worker/requirements.txt
 
 mkdir -p /opt/anomaly-worker/hf-model
-/opt/anomaly-worker/venv/bin/python - <<'PY'
-from huggingface_hub import snapshot_download
-snapshot_download(
-    repo_id="shalev396/credit-card-fraud",
-    revision="e1a08355da1528282d16ae8bc306edee5dd23232",
-    local_dir="/opt/anomaly-worker/hf-model",
-    allow_patterns=["model.joblib", "scaler.joblib", "config.json"],
-)
-PY
+/opt/anomaly-worker/venv/bin/python -m zipfile -e \
+  /opt/anomaly-worker/model.zip /opt/anomaly-worker/hf-model
 
-aws s3 cp "s3://${bucket}/bootstrap/worker.py" /opt/anomaly-worker/worker.py --region "${region}"
 chmod 0755 /opt/anomaly-worker/worker.py
 touch /opt/anomaly-worker/model-ready

@@ -41,6 +41,30 @@ resource "aws_s3_object" "worker_script" {
   content_type = "text/x-python"
 }
 
+resource "aws_s3_object" "worker_requirements" {
+  bucket       = aws_s3_bucket.data.id
+  key          = "bootstrap/worker-requirements.txt"
+  source       = "${path.module}/../backend/worker/requirements.txt"
+  etag         = filemd5("${path.module}/../backend/worker/requirements.txt")
+  content_type = "text/plain"
+}
+
+resource "aws_s3_object" "worker_model" {
+  bucket       = aws_s3_bucket.data.id
+  key          = "bootstrap/model.zip"
+  source       = "${path.module}/../backend/worker/model.zip"
+  etag         = try(filemd5("${path.module}/../backend/worker/model.zip"), null)
+  content_type = "application/zip"
+}
+
+resource "aws_s3_object" "worker_wheelhouse" {
+  bucket       = aws_s3_bucket.data.id
+  key          = "bootstrap/wheelhouse.zip"
+  source       = "${path.module}/../backend/worker/wheelhouse.zip"
+  etag         = try(filemd5("${path.module}/../backend/worker/wheelhouse.zip"), null)
+  content_type = "application/zip"
+}
+
 resource "aws_s3_bucket" "frontend" {
   bucket        = "${var.project_name}-web-${data.aws_caller_identity.current.account_id}-${random_id.suffix.hex}"
   force_destroy = true

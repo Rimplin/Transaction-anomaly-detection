@@ -1,6 +1,6 @@
 # Cloud-Based Credit Card Fraud Detection
 
-A deployable AWS/Terraform + React project that scores transaction CSV files with a pretrained Random Forest model hosted on Hugging Face and stores job metadata in DynamoDB.
+A deployable AWS/OpenTofu + React project that scores transaction CSV files with a pretrained Random Forest model hosted on Hugging Face and stores job metadata in DynamoDB.
 
 > **Educational demo only.** Do not use this project to make real payment decisions. Never upload PANs, CVVs, cardholder names, addresses, or other sensitive personal data. Use synthetic or properly anonymized data.
 
@@ -16,7 +16,7 @@ A deployable AWS/Terraform + React project that scores transaction CSV files wit
 
 **Hugging Face repository:** [shalev396/credit-card-fraud](https://huggingface.co/shalev396/credit-card-fraud)
 
-The worker downloads the pinned Hugging Face revision `e1a08355da1528282d16ae8bc306edee5dd23232` on EC2 and loads the `model.joblib` Random Forest plus its `scaler.joblib` preprocessing artifact. The bootstrap uses Python 3.12 because the pinned NumPy 2.5.3 package requires Python 3.12 or newer. The default decision threshold is `0.57`; change `fraud_threshold` in Terraform to adjust it.
+The deployment machine downloads the pinned Hugging Face revision `e1a08355da1528282d16ae8bc306edee5dd23232` into `backend/worker/model/` and uploads it to private S3 during OpenTofu apply. It also prepares Linux/Python 3.12 wheels locally; EC2 installs those wheels without contacting PyPI. The worker loads the `model.joblib` Random Forest plus its `scaler.joblib` preprocessing artifact. The default decision threshold is `0.57`; change `fraud_threshold` in `terraform/terraform.tfvars` to adjust it.
 
 The pretrained model expects the ULB/Kaggle credit-card dataset feature schema:
 
@@ -36,7 +36,7 @@ The model card reports test PR-AUC of approximately 0.802, precision 0.92, and r
 
 ## AWS architecture
 
-- **S3 data bucket:** transaction uploads, processed result CSVs, and the worker bootstrap script.
+- **S3 data bucket:** transaction uploads, processed result CSVs, worker bootstrap script, pinned model archive, and offline Python wheelhouse.
 - **DynamoDB jobs table:** job ID, filename, status, creation/upload/start/completion timestamps, transaction count, flagged count, model/threshold metadata, result object key, and error/message fields.
   - Partition key: `job_id`
   - GSI `jobs-by-created`: `job_partition` + `created_at`, used to list the most recent jobs.
@@ -45,26 +45,28 @@ The model card reports test PR-AUC of approximately 0.802, precision 0.92, and r
 - **S3 event + processing Lambda:** receives upload events, updates the DynamoDB job status, and submits an SSM Run Command.
 - **Private S3 result storage:** the EC2 worker reads the uploaded CSV and writes the annotated CSV.
 - **EC2 worker + Systems Manager:** performs CPU inference. No inbound security-group rules or SSH access are configured.
-- **Hugging Face Hub:** the EC2 instance downloads the model repository and Python dependencies during first boot.
+- **Deployment machine:** downloads the pinned model and Python wheels, which OpenTofu uploads to private S3 during deployment.
 - **React/Vite frontend:** uploads CSV files directly to S3 and polls the API for job status.
 
 ### Network note
 
-The worker is placed in the public subnet with a public IP **only to allow outbound HTTPS downloads from Hugging Face and Python package repositories**. Its security group has no inbound rules; outbound HTTPS is allowed. AWS S3 and DynamoDB gateway endpoints are configured, and Systems Manager interface endpoints remain available. There is no NAT Gateway. If your environment requires the worker to have no public IP, replace this with a NAT egress design or pre-stage the model and Python wheels in private S3.
+The worker is placed in the private subnet with no public IP. It reaches Systems Manager through private interface endpoints and S3/DynamoDB through gateway endpoints. The DynamoDB endpoint and S3 endpoint are associated with the private route table. There is no NAT Gateway and the worker has no general internet egress. During first boot, AL2023 obtains Python 3.12 packages through the S3 gateway endpoint, while the model and Python wheels are fetched from the deployment's private S3 bucket.
 
 ## Prerequisites
 
 1. AWS account and configured AWS CLI credentials.
-2. Terraform 1.6+.
+2. OpenTofu 1.6+.
 3. AWS CLI v2.
 4. Node.js 20+ and npm.
-5. Permissions to create VPC, EC2, IAM, S3, DynamoDB, Lambda, API Gateway, CloudFront, CloudWatch, and VPC endpoints.
+5. Python 3.8+ with pip, for preparing the pinned model and Linux/Python 3.12 wheelhouse on the deployment machine.
+6. Internet access from the deployment machine to Hugging Face and PyPI for the first asset preparation.
+7. Permissions to create VPC, EC2, IAM, S3, DynamoDB, Lambda, API Gateway, CloudFront, CloudWatch, and VPC endpoints.
 
 Check your environment:
 
 ```bash
 aws --version
-terraform version
+tofu version
 node --version
 npm --version
 aws sts get-caller-identity
@@ -74,17 +76,17 @@ aws sts get-caller-identity
 
 (keep this in mind in case ordinary deployment causes issues: ./deploy-tofu.sh -replace="aws_instance.worker")
 
-- **Worker Readiness (`/opt/anomaly-worker/model-ready`):** During first boot, `worker-user-data.sh.tftpl` installs Python dependencies, downloads the Hugging Face model, and creates `/opt/anomaly-worker/model-ready` as a completion flag. The processor Lambda waits for this file via SSM before running `worker.py`.
+- **Worker Readiness (`/opt/anomaly-worker/model-ready`):** During first boot, `worker-user-data.sh.tftpl` installs Python dependencies from the S3-hosted offline wheelhouse, downloads the staged model archive from S3, and creates `/opt/anomaly-worker/model-ready`. The processor Lambda waits for this file via SSM before running `worker.py`.
 - **Forcing a Clean Bootstrap:** Because EC2 `user_data` runs only once on initial boot, run `./deploy-tofu.sh -replace="aws_instance.worker"` if a bootstrap fails midway or if you update `worker.py` in S3 without modifying `compute.tf`. This forces OpenTofu to recreate the EC2 instance and re-run `cloud-init` from scratch.
 
 
 ## Deployment
 
-For an automated deployment, run `./deploy-tofu.sh` (OpenTofu), `./deploy.sh` (Terraform), or `.\deploy.ps1` (Windows PowerShell). Each script applies infrastructure, waits for the worker to register with Systems Manager, writes the frontend API URL, builds and uploads the frontend, and invalidates CloudFront. AWS CLI credentials, the selected IaC tool, and Node.js/npm must already be configured; the IaC apply may prompt for approval.
+For deployment, run `./deploy-tofu.sh` on Linux/macOS to use OpenTofu. The backup scripts `./deploy.sh` (Linux/macOS) and `.\deploy.ps1` (PowerShell) use Terraform. All three prepare model and dependency artifacts locally, apply the infrastructure, wait for the worker to register with Systems Manager, run `npm ci`, build and upload the frontend, and invalidate CloudFront. AWS CLI credentials, the selected IaC tool, Python with pip, and Node.js/npm must already be configured; the apply may prompt for approval.
 
-The scripts wait for SSM Agent registration, not for the model download to finish. On a first deployment or after the EC2 worker is replaced, wait until `/opt/anomaly-worker/model-ready` exists before uploading; model setup continues in the background after the worker appears Online.
+The deployment script waits for SSM Agent registration, not for user-data setup to finish. On a first deployment or after the EC2 worker is replaced, wait until `/opt/anomaly-worker/model-ready` exists before uploading; model setup continues in the background after the worker appears Online.
 
-### 1. Configure Terraform
+### 1. Configure OpenTofu
 
 ```bash
 cd terraform
@@ -102,39 +104,40 @@ The threshold must be greater than 0 and at most 1. The model card's default is 
 ### 2. Initialize, validate, and review
 
 ```bash
-terraform init
-terraform fmt -recursive
-terraform validate
-terraform plan
+python3 ../scripts/prepare_worker_assets.py
+tofu init
+tofu fmt -recursive
+tofu validate
+tofu plan
 ```
 
-Review the plan before applying. The deployment creates billable AWS resources, including EC2, VPC interface endpoints, S3, DynamoDB, CloudFront, Lambda, and API Gateway. The EC2 first-boot process installs the model-compatible Python packages and downloads the pinned Hugging Face model and scaler artifacts (without installing the optional TensorFlow model), so it requires outbound HTTPS access and can take several minutes.
+Review the plan before applying. The deployment creates billable AWS resources, including EC2, VPC interface endpoints, S3, DynamoDB, CloudFront, Lambda, and API Gateway. `prepare_worker_assets.py` downloads the pinned Hugging Face model and resolves Linux/Python 3.12 wheels on the deployment machine. OpenTofu uploads them to S3 before creating EC2. On first boot, the instance obtains Python 3.12 from the Amazon Linux repositories through the S3 gateway endpoint and installs only from the S3-hosted wheelhouse; it does not need NAT or internet access.
 
 ### 3. Create the AWS infrastructure
 
 ```bash
-terraform apply
+tofu apply
 ```
 
-The deployment script waits for the EC2 worker to register with Systems Manager before completing. Model downloads continue during first boot; the processor waits for the model-ready marker before starting inference.
+The deployment script waits for the EC2 worker to register with Systems Manager before completing. Worker setup continues during first boot; the processor waits for the model-ready marker before starting inference.
 
 Check Systems Manager registration:
 
 ```bash
-terraform output -raw worker_instance_id
-aws ssm describe-instance-information --region "$(terraform output -raw aws_region)"
+tofu output -raw worker_instance_id
+aws ssm describe-instance-information --region "$(tofu output -raw aws_region)"
 ```
 
-The instance should appear with `PingStatus` equal to `Online`. First boot also downloads the model artifacts; the worker creates `/opt/anomaly-worker/model-ready` after setup is complete.
+The instance should appear with `PingStatus` equal to `Online`. First boot retrieves the staged artifacts from S3; the worker creates `/opt/anomaly-worker/model-ready` after setup is complete.
 
 Useful outputs:
 
 ```bash
-terraform output -raw api_url
-terraform output -raw frontend_bucket
-terraform output -raw cloudfront_url
-terraform output -raw jobs_table_name
-terraform output -raw worker_instance_id
+tofu output -raw api_url
+tofu output -raw frontend_bucket
+tofu output -raw cloudfront_url
+tofu output -raw jobs_table_name
+tofu output -raw worker_instance_id
 ```
 
 ### 4. Configure and build the frontend
@@ -195,7 +198,7 @@ CSV content is not stored in DynamoDB. S3 remains the object store for uploads a
 - **`InvalidInstanceId` from `SendCommand`:** the worker must be a running, registered Systems Manager managed node in the same AWS account and region as the processor Lambda. Check `worker_instance_id`, `aws_region`, and `PingStatus`; inspect `/var/log/cloud-init-output.log` and the SSM Agent service if it never becomes `Online`.
 - **Worker never becomes Online:** inspect EC2 status checks, IAM instance profile, SSM endpoint security group rules, and user-data logs (`/var/log/cloud-init-output.log`).
 - **Worker is Online but jobs fail early:** inspect the SSM command output and verify `/opt/anomaly-worker/model-ready` and `/opt/anomaly-worker/worker.py` exist. Bootstrap readiness failures are recorded as `Failed` after 10 minutes.
-- **Hugging Face download fails:** confirm outbound TCP 443, DNS resolution, and package repository access from the public subnet. The model download occurs during first boot.
+- **Worker bootstrap fails:** inspect `/var/log/cloud-init-output.log`; confirm the deployment machine has prepared local artifacts, the S3 gateway endpoint is associated with the private route table, and the worker role can read all `bootstrap/` objects. For `dnf` failures, confirm the regional Amazon Linux repositories are reachable through the S3 gateway endpoint.
 - **DynamoDB AccessDenied:** check the API, processor, and worker IAM policies and the `JOBS_TABLE` environment variable.
 - **CSV schema error:** ensure the file has `Time`, `V1` through `V28`, and `Amount` columns. `TransactionID` and `Class` are optional extra columns and are not model features.
 - **No results link:** check the worker SSM command output, CloudWatch logs, DynamoDB job record, and S3 `results/` prefix.
@@ -209,7 +212,7 @@ When finished:
 
 ```bash
 cd terraform
-terraform destroy
+tofu destroy
 ```
 
 The data and frontend S3 buckets use `force_destroy`, so their contents are deleted during teardown. Download any results you need first.
@@ -224,6 +227,7 @@ credit-card-anomaly-detection/
 │   └── worker/             # Hugging Face Random Forest inference worker
 ├── frontend/               # React + Vite web application
 ├── sample-data/            # Synthetic smoke-test CSV
+├── scripts/                # Local model and offline wheelhouse preparation
 ├── ARCHITECTURE.md
 └── README.md
 ```

@@ -48,11 +48,35 @@ resource "aws_route_table_association" "private" {
 
 resource "aws_security_group" "worker" {
   name        = "${var.project_name}-worker-sg"
-  description = "No inbound access; outbound HTTPS for AWS services and Hugging Face model downloads."
+  description = "No inbound access; outbound HTTPS only to required VPC endpoints."
   vpc_id      = aws_vpc.main.id
 
   lifecycle {
     create_before_destroy = true
+  }
+
+  egress {
+    from_port       = 443
+    to_port         = 443
+    protocol        = "tcp"
+    security_groups = [aws_security_group.endpoints.id]
+    description     = "HTTPS to interface endpoints"
+  }
+
+  egress {
+    from_port       = 443
+    to_port         = 443
+    protocol        = "tcp"
+    prefix_list_ids = [data.aws_prefix_list.s3.id]
+    description     = "HTTPS to S3 through the gateway endpoint"
+  }
+
+  egress {
+    from_port       = 443
+    to_port         = 443
+    protocol        = "tcp"
+    prefix_list_ids = [data.aws_prefix_list.dynamodb.id]
+    description     = "HTTPS to DynamoDB through the gateway endpoint"
   }
 }
 
@@ -71,15 +95,6 @@ resource "aws_vpc_security_group_ingress_rule" "endpoint_https_from_worker" {
   description                  = "HTTPS from worker"
 }
 
-resource "aws_vpc_security_group_egress_rule" "worker_to_endpoints" {
-  security_group_id            = aws_security_group.worker.id
-  referenced_security_group_id = aws_security_group.endpoints.id
-  ip_protocol                  = "tcp"
-  from_port                    = 443
-  to_port                      = 443
-  description                  = "HTTPS to interface endpoints"
-}
-
 data "aws_prefix_list" "s3" {
   name = "com.amazonaws.${var.aws_region}.s3"
 }
@@ -88,38 +103,11 @@ data "aws_prefix_list" "dynamodb" {
   name = "com.amazonaws.${var.aws_region}.dynamodb"
 }
 
-resource "aws_vpc_security_group_egress_rule" "worker_https_outbound" {
-  security_group_id = aws_security_group.worker.id
-  cidr_ipv4         = "0.0.0.0/0"
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  description       = "Outbound HTTPS for Hugging Face and package repositories"
-}
-
-resource "aws_vpc_security_group_egress_rule" "worker_to_s3" {
-  security_group_id = aws_security_group.worker.id
-  prefix_list_id    = data.aws_prefix_list.s3.id
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  description       = "HTTPS to S3 through the gateway endpoint"
-}
-
-resource "aws_vpc_security_group_egress_rule" "worker_to_dynamodb" {
-  security_group_id = aws_security_group.worker.id
-  prefix_list_id    = data.aws_prefix_list.dynamodb.id
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  description       = "HTTPS to DynamoDB through the gateway endpoint"
-}
-
 resource "aws_vpc_endpoint" "s3" {
   vpc_id            = aws_vpc.main.id
   service_name      = "com.amazonaws.${var.aws_region}.s3"
   vpc_endpoint_type = "Gateway"
-  route_table_ids   = [aws_route_table.private.id, aws_route_table.public.id]
+  route_table_ids   = [aws_route_table.private.id]
 }
 
 resource "aws_vpc_endpoint" "ssm" {
@@ -155,5 +143,5 @@ resource "aws_vpc_endpoint" "dynamodb" {
   vpc_id            = aws_vpc.main.id
   service_name      = "com.amazonaws.${var.aws_region}.dynamodb"
   vpc_endpoint_type = "Gateway"
-  route_table_ids   = [aws_route_table.public.id]
+  route_table_ids   = [aws_route_table.private.id]
 }

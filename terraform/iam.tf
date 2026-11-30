@@ -26,7 +26,13 @@ resource "aws_iam_role_policy" "worker_s3" {
       {
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
-        Resource = ["${aws_s3_bucket.data.arn}/uploads/*", "${aws_s3_bucket.data.arn}/bootstrap/worker.py"]
+        Resource = [
+          "${aws_s3_bucket.data.arn}/uploads/*",
+          "${aws_s3_bucket.data.arn}/bootstrap/worker.py",
+          "${aws_s3_bucket.data.arn}/bootstrap/worker-requirements.txt",
+          "${aws_s3_bucket.data.arn}/bootstrap/model.zip",
+          "${aws_s3_bucket.data.arn}/bootstrap/wheelhouse.zip"
+        ]
       },
       {
         Effect   = "Allow"

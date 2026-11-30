@@ -1,9 +1,7 @@
-
 #!/bin/bash
 
 set -euo pipefail
 
-# Project directories
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TERRAFORM_DIR="$ROOT_DIR/terraform"
 FRONTEND_DIR="$ROOT_DIR/frontend"
@@ -12,16 +10,17 @@ echo "======================================"
 echo "       Starting Deployment"
 echo "======================================"
 
-# 1. Apply Terraform
+echo ""
+echo "Preparing local EC2 worker assets..."
+PYTHON="${PYTHON:-python3}"
+"$PYTHON" "$ROOT_DIR/scripts/prepare_worker_assets.py"
+
 echo ""
 echo "[1/5] Applying Terraform configuration..."
-
 terraform -chdir="$TERRAFORM_DIR" apply "$@"
 
-# 2. Retrieve Terraform outputs
 echo ""
 echo "[2/5] Retrieving AWS resource information..."
-
 BUCKET="$(terraform -chdir="$TERRAFORM_DIR" output -raw frontend_bucket)"
 DISTRIBUTION_ID="$(terraform -chdir="$TERRAFORM_DIR" output -raw cloudfront_distribution_id)"
 API_URL="$(terraform -chdir="$TERRAFORM_DIR" output -raw api_url)"
@@ -58,25 +57,20 @@ if [[ "$WORKER_STATUS" != "Online" ]]; then
     exit 1
 fi
 
-# 3. Build React frontend
 echo ""
 echo "[3/5] Configuring and building React frontend..."
-
 printf 'VITE_API_BASE_URL=%s\n' "$API_URL" > "$FRONTEND_DIR/.env"
 echo "Updated $FRONTEND_DIR/.env"
 cd "$FRONTEND_DIR"
+npm ci
 npm run build
 
-# 4. Upload frontend to S3
 echo ""
 echo "[4/5] Uploading frontend to S3..."
-
 aws s3 sync dist/ "s3://$BUCKET" --delete
 
-# 5. Invalidate CloudFront
 echo ""
 echo "[5/5] Invalidating CloudFront cache..."
-
 aws cloudfront create-invalidation \
     --distribution-id "$DISTRIBUTION_ID" \
     --paths "/*"

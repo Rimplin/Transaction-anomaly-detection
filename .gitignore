@@ -7,4 +7,7 @@
 frontend/node_modules/
 frontend/dist/
 frontend/.env
+backend/worker/model/
+backend/worker/model.zip
+backend/worker/wheelhouse.zip
 .DS_Store
